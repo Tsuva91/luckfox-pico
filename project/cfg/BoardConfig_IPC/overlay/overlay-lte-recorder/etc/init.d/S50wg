@@ -7,13 +7,26 @@ IF=wg0
 PIDF=/var/run/wg.pid
 log() { logger -t wg "$*"; }
 
+# Kyivstar DNS64 turns a DDNS name into 64:ff9b:: (NAT64) addresses that do not
+# work for WireGuard - always resolve the endpoint to a plain IPv4 address.
+ep4() {
+    ep=$(field Endpoint | head -n 1); pk=$(field PublicKey | head -n 1)
+    [ -n "$ep" ] && [ -n "$pk" ] || return 0
+    host=${ep%:*}; port=${ep##*:}
+    case $host in *[!0-9.]*) ;; *) wg set $IF peer "$pk" endpoint "$ep"; return 0 ;; esac
+    ip=$(nslookup "$host" 2>/dev/null | sed -n '/^Name/,$ s/^Address[^:]*: *\([0-9]*\.[0-9]*\.[0-9]*\.[0-9]*\) *$/\1/p' | tail -n 1)
+    [ -n "$ip" ] && wg set $IF peer "$pk" endpoint "$ip:$port" && log "endpoint $host -> $ip"
+}
+
 field() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$WGC" | tr -d '\r'; }
 
 up() {
     ip link del $IF 2>/dev/null
     ip link add $IF type wireguard || { log "no wireguard support"; return 1; }
     grep -v -i -E '^[[:space:]]*(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown|SaveConfig)[[:space:]]*=' "$WGC" | tr -d '\r' > /tmp/wg0.strip
+    sed -i '/^[[:space:]]*Endpoint/d' /tmp/wg0.strip
     wg setconf $IF /tmp/wg0.strip || { log "bad config $WGC"; return 1; }
+    ep4
     for a in $(field Address | tr ',' ' '); do
         case $a in *:*) continue ;; */*) ;; *) a=$a/32 ;; esac
         ip addr add "$a" dev $IF
@@ -40,8 +53,7 @@ watch() {
         if [ "$(age)" -gt 180 ]; then
             bad=$((bad + 1))
             # re-resolve the endpoint (DDNS name may point to a new address)
-            ep=$(field Endpoint | head -n 1); pk=$(field PublicKey | head -n 1)
-            [ -n "$ep" ] && [ -n "$pk" ] && wg set $IF peer "$pk" endpoint "$ep" 2>/dev/null
+            ep4 2>/dev/null
             [ $bad -ge 10 ] && { log "no handshake for 10 min, rebuilding"; bad=0; up; }
         else
             [ $bad -gt 0 ] && log "handshake ok"

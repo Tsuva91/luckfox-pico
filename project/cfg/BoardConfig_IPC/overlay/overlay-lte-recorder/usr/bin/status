@@ -15,6 +15,9 @@ if [ "$S_REC" = rec ]; then
 else
     echo "REC  STOPPED: $S_REC_WHY"
 fi
+if [ -f /tmp/rec.restarts ] && [ "$(cat /tmp/rec.restarts)" -gt 0 ]; then
+    echo "     recorder restarts since boot: $(cat /tmp/rec.restarts)"
+fi
 echo "LTE  $S_LTE  ${S_OPER:--} ${S_BAND:--}  RSRP ${S_RSRP:--} dBm  RSRQ ${S_RSRQ:--} dB  IP ${S_LTE_IP:--}"
 echo "     traffic since boot: in $(mb $S_RX) MB, out $(mb $S_TX) MB"
 case $S_SD in
@@ -22,7 +25,8 @@ case $S_SD in
     *) echo "SD   $S_SD" ;;
 esac
 [ $S_CAM = 1 ] && echo "CAM  $CAM_IP reachable" || echo "CAM  $CAM_IP NOT reachable"
-if [ -z "$S_VPN_IP" ]; then echo "VPN  not configured (/userdata/wg0.conf missing)"
+if [ ! -f /userdata/wg0.conf ]; then echo "VPN  not configured (/userdata/wg0.conf missing)"
+elif [ -z "$S_VPN_IP" ]; then echo "VPN  DOWN  (wg0 not up, see: /etc/init.d/S50wg status)"
 elif [ $S_VPN_HS -ge 0 ] && [ $S_VPN_HS -lt 180 ]; then echo "VPN  up  $S_VPN_IP  (handshake ${S_VPN_HS}s ago)"
 else echo "VPN  DOWN  $S_VPN_IP  (no handshake)"; fi
 case $S_NAS in

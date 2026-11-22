@@ -20,6 +20,10 @@ start() {
     # the camera has no gateway: make replies come back through the board
     iptables -t nat -C POSTROUTING -o eth0 -d "$CAM_IP" -j MASQUERADE 2>/dev/null \
         || iptables -t nat -A POSTROUTING -o eth0 -d "$CAM_IP" -j MASQUERADE
+    # big pages (camera web UI) through the tunnel: clamp TCP MSS to the path MTU
+    iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
+        || iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
+        || logger -t net "TCPMSS not available"
     # LTE side: only replies to our own connections
     iptables -N LTEIN 2>/dev/null; iptables -F LTEIN
     iptables -C INPUT -i wwan0 -j LTEIN 2>/dev/null || iptables -A INPUT -i wwan0 -j LTEIN

@@ -35,6 +35,14 @@ svg{display:block;width:100%;height:auto}
 .bars{display:inline-flex;align-items:flex-end;gap:2px;height:16px}
 .bars b{display:block;width:4px;background:var(--line);border-radius:1px}
 .bars b.on{background:var(--ink)}
+.qhead{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:10px}
+table.q{width:100%;border-collapse:collapse;font-size:14px}
+table.q th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:6px 8px 6px 0;border-bottom:1px solid var(--line)}
+table.q td{padding:6px 8px 6px 0;border-bottom:1px solid var(--line);vertical-align:middle}
+table.q td:first-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all}
+table.q td:nth-child(2){white-space:nowrap}
+.prog{display:inline-block;width:80px;height:6px;border-radius:4px;background:var(--line);vertical-align:middle;margin-left:6px;overflow:hidden}
+.prog i{display:block;height:100%;background:var(--acc)}
 #log{white-space:pre-wrap;font-size:12px;max-height:160px;overflow:auto;margin:8px 0 0}
 </style>
 </head>
@@ -98,6 +106,18 @@ svg{display:block;width:100%;height:auto}
       <button data-do="oled_restart">Перезапустити екран</button>
       <button class="danger" data-do="reboot">Перезавантажити</button>
     </div>
+  </section>
+
+  <section class="card wide">
+    <h2>Черга на NAS</h2>
+    <div class="qhead">
+      <div><div class="sub">Чекає на вивантаження</div><div class="big" id="qcount">–</div></div>
+      <div><div class="sub">Обсяг черги</div><div class="big" id="qbytes">–</div></div>
+      <div><div class="sub">Відправлено сьогодні</div><div class="big" id="qtoday">–</div></div>
+      <div><div class="sub">Останній відправлений</div><div class="mono" id="qlast">–</div></div>
+    </div>
+    <table class="q"><thead><tr><th>Файл</th><th>Розмір</th><th>Стан</th></tr></thead><tbody id="qlist"></tbody></table>
+    <div class="sub" id="qmore"></div>
   </section>
 
   <section class="card wide">
@@ -229,7 +249,26 @@ document.querySelectorAll('[data-do]').forEach(b => b.onclick = async () => {
   b.textContent += ' ✓';
 });
 
-refresh(); chart();
+async function queue() {
+  let q;
+  try { q = await (await fetch('cgi-bin/queue.cgi', {cache: 'no-store'})).json(); } catch (e) { return; }
+  $('qcount').textContent = q.pending + ' файл' + (q.pending % 10 === 1 && q.pending % 100 !== 11 ? '' : (q.pending % 10 >= 2 && q.pending % 10 <= 4 && (q.pending % 100 < 10 || q.pending % 100 >= 20) ? 'и' : 'ів'));
+  $('qbytes').textContent = q.pending_bytes > 1073741824 ? (q.pending_bytes / 1073741824).toFixed(2) + ' ГБ' : mb(q.pending_bytes);
+  $('qtoday').textContent = q.sent_today;
+  $('qlast').textContent = q.last_sent || '–';
+  $('qlist').innerHTML = q.files.length ? q.files.map(f => {
+    const st = f.state === 'uploading'
+      ? pill('acc', 'вивантажується ' + Math.round(100 * f.done / Math.max(1, f.size)) + '%') +
+        `<span class="prog"><i style="width:${Math.round(100 * f.done / Math.max(1, f.size))}%"></i></span>`
+      : pill('warn', 'у черзі');
+    return `<tr><td>${f.name}</td><td>${mb(f.size)}</td><td>${st}</td></tr>`;
+  }).join('') : '<tr><td colspan="3" class="sub">Черга порожня: усе вивантажено</td></tr>';
+  $('qmore').textContent = (q.pending > q.files.length ? 'показано перші ' + q.files.length + ' з ' + q.pending + '. ' : '') +
+    (q.recording ? 'Зараз пишеться: ' + q.recording + ' (потрапить у чергу, коли файл закриється)' : '');
+}
+
+refresh(); chart(); queue();
+setInterval(queue, 10000);
 setInterval(refresh, 5000);
 setInterval(chart, 60000);
 </script>

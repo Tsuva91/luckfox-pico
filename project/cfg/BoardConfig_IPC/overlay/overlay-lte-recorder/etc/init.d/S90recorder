@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts the recorder loop (see /usr/bin/recorder.sh).
+PIDF=/var/run/recorder.pid
+case "$1" in
+    start)
+        [ -f $PIDF ] && kill -0 "$(cat $PIDF)" 2>/dev/null && { echo "recorder already running"; exit 0; }
+        printf "Starting recorder: "
+        setsid /usr/bin/recorder.sh </dev/null >/dev/null 2>&1 &
+        echo $! > $PIDF; echo "OK" ;;
+    stop)
+        [ -f $PIDF ] && kill "$(cat $PIDF)" 2>/dev/null
+        kill "$(cat /tmp/rec.pid 2>/dev/null)" 2>/dev/null
+        sleep 1; killall -q ffmpeg 2>/dev/null
+        rm -f $PIDF; echo "stop manual" > /tmp/rec.status ;;
+    restart) "$0" stop; sleep 2; "$0" start ;;
+esac
+exit 0

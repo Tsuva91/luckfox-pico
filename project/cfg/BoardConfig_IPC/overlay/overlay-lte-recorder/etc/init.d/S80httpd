@@ -4,7 +4,7 @@
 CONF=/userdata/recorder.conf
 WEB_USER=admin
 WEB_PASS=admin
-WEB_ALLOW="10.5.4.0/24 10.8.0.0/16 10.10.0.0/16 192.168.0.0/16"
+WEB_ALLOW="10.5.4.0/24 10.99.0.0/16 10.3.21.0/24 10.8.0.0/16 10.10.0.0/16 192.168.0.0/16"
 [ -f "$CONF" ] && . "$CONF"
 case "$1" in
     start)
