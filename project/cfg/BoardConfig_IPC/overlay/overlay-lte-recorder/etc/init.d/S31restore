@@ -1,0 +1,18 @@
+#!/bin/sh
+# Settings survive a full reflash (update.img wipes /userdata):
+#  - /userdata has settings  -> keep a copy on the microSD (/mnt/sdcard/userdata.bak)
+#  - /userdata is empty      -> restore them from that copy
+# Runs before LTE (S45), VPN (S50) and the recorder (S90) read their configs.
+BAK=/mnt/sdcard/userdata.bak
+log() { logger -t restore "$*"; echo "$*"; }
+case "$1" in
+    start)
+        i=0; while [ $i -lt 20 ] && [ "$(cat /tmp/sd.status 2>/dev/null)" != ok ]; do sleep 1; i=$((i + 1)); done
+        [ "$(cat /tmp/sd.status 2>/dev/null)" = ok ] || { log "settings: no microSD, skipped"; exit 0; }
+        if [ ! -f /userdata/recorder.conf ] && [ -f $BAK/recorder.conf ]; then
+            cp -a $BAK/. /userdata/ && sync && log "settings restored from microSD"
+        elif [ -f /userdata/recorder.conf ]; then
+            mkdir -p $BAK && cp -a /userdata/. $BAK/ && sync && log "settings copied to microSD"
+        fi ;;
+esac
+exit 0
