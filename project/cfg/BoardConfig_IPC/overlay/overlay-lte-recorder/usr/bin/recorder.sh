@@ -1,9 +1,9 @@
 #!/bin/sh
 # Recorder: camera RTSP main stream -> microSD, MKV segments aligned to the clock.
 # Works without internet: the camera is on the local cable, LTE is only for upload/access.
-#   /mnt/sdcard/rec/YYYY-MM-DD/HHMMSS.mkv
-#   /tmp/rec.status   "rec <epoch>" | "stop <reason>"   (OLED, web page, status)
-#   /tmp/rec.current  file being written, relative to REC_DIR (not uploaded yet)
+#   /mnt/sdcard/rec/YYYY-MM-DD/HH-MM-SS.mkv
+#   /tmp/rec.status   "rec <epoch the current file started>" | "stop <reason>"
+#   /tmp/rec.current  file being written, relative to REC_DIR
 #   /tmp/rec.log      start/stop/cleanup events
 CONF=/userdata/recorder.conf; [ -f $CONF ] && . $CONF
 CAM_IP=${CAM_IP:-10.5.4.10}; CAM_USER=${CAM_USER:-admin}
@@ -12,20 +12,33 @@ RECORD_STREAM=${RECORD_STREAM:-$RTSP_MAIN}
 SEGMENT_MIN=${SEGMENT_MIN:-15}
 REC_DIR=${REC_DIR:-/mnt/sdcard/rec}
 REC_AUDIO=${REC_AUDIO:-aac}          # aac | copy | off   (camera G.711 does not fit MKV -> aac)
-SD_MIN_FREE=${SD_MIN_FREE:-10}       # % of the card kept free; oldest files are deleted
+SD_MIN_FREE=${SD_MIN_FREE:-10}       # % of the card kept free
 ST=/tmp/rec.status; LOG=/tmp/rec.log; CNT=/tmp/rec.restarts
 say() { echo "$*" > $ST; }
 log() { echo "$(date '+%F %T') $*" >> $LOG; [ $(wc -l < $LOG) -gt 300 ] && { tail -n 200 $LOG > $LOG.t; cat $LOG.t > $LOG; rm -f $LOG.t; }; }
 mkdirs() { mkdir -p "$REC_DIR/$(date +%F)" "$REC_DIR/$(date -d @$(( $(date +%s) + 3600 )) +%F)"; }
-current() { (cd "$REC_DIR" 2>/dev/null && ls -1t */*.mkv 2>/dev/null | head -n 1); }
+# newest file by NAME (names are start times; FAT mtimes lag while a file is open)
+current() { (cd "$REC_DIR" 2>/dev/null && ls -1 */*.mkv 2>/dev/null | tail -n 1); }
+# card full: delete files already uploaded to the NAS first (oldest first),
+# files not yet uploaded only if nothing uploaded is left
+oldest_victim() {
+    (cd "$REC_DIR" || exit
+     cur=$(cat /tmp/rec.current 2>/dev/null)
+     if [ -s .sent ]; then
+         f=$(ls -1 */*.mkv 2>/dev/null | grep -xF -f .sent | grep -vxF "$cur" | head -n 1)
+         [ -n "$f" ] && { echo "$f sent"; exit; }
+     fi
+     f=$(ls -1 */*.mkv 2>/dev/null | grep -vxF "$cur" | head -n 1)
+     [ -n "$f" ] && echo "$f unsent")
+}
 cleanup() {
     while :; do
         use=$(df -P "$REC_DIR" | awk 'NR==2 {gsub("%", "", $5); print $5}')
         [ -n "$use" ] && [ "$use" -lt $((100 - SD_MIN_FREE)) ] && break
-        f=$(cd "$REC_DIR" && ls -1 */*.mkv 2>/dev/null | head -n 1)
-        [ -z "$f" ] || [ "$f" = "$(cat /tmp/rec.current 2>/dev/null)" ] && break
-        rm -f "$REC_DIR/$f"; log "deleted $f (card full)"
-        rmdir "$REC_DIR/${f%/*}" 2>/dev/null
+        set -- $(oldest_victim)
+        [ -n "$1" ] || break
+        rm -f "$REC_DIR/$1"; log "deleted $1 (card full, $2)"
+        rmdir "$REC_DIR/${1%/*}" 2>/dev/null
     done
 }
 case $REC_AUDIO in
@@ -53,19 +66,21 @@ while :; do
         -i "rtsp://$CAM_USER:$CAM_PASS@$CAM_IP:554$RECORD_STREAM" \
         $A -c:v copy -f segment -segment_time $((SEGMENT_MIN * 60)) -segment_atclocktime 1 \
         -reset_timestamps 1 -strftime 1 -segment_format matroska \
-        "$REC_DIR/%Y-%m-%d/%H%M%S.mkv" 2>>$LOG &
+        "$REC_DIR/%Y-%m-%d/%H-%M-%S.mkv" 2>>$LOG &
     pid=$!; echo $pid > /tmp/rec.pid
     sleep 3
     while kill -0 $pid 2>/dev/null; do
         c=$(current); echo "$c" > /tmp/rec.current
-        # epoch the current file started (from its name), for "current file mm:ss"
         n=${c##*/}; n=${n%.mkv}
-        [ -n "$c" ] && t=$(date -d "${c%%/*} $(echo $n | sed 's/\(..\)\(..\)\(..\)/\1:\2:\3/')" +%s 2>/dev/null)
+        [ -n "$c" ] && t=$(date -d "${c%%/*} $(echo $n | tr - :)" +%s 2>/dev/null)
         say "rec ${t:-$(date +%s)}"
         mkdirs; cleanup
         sleep 20
     done
     log "ffmpeg exited"; say "stop RESTART"
+    # a segment that got no data at all is useless: drop it
+    (cd "$REC_DIR" && for f in $(ls -1 */*.mkv 2>/dev/null | tail -n 2); do
+        [ "$(ls -l "$f" | awk '{print $5}')" = 0 ] && rm -f "$f" && log "removed empty $f"; done)
     echo $(( $(cat $CNT 2>/dev/null || echo 0) + 1 )) > $CNT
     sleep 3
 done

@@ -1,33 +1,31 @@
 #!/bin/sh
-# Upload queue for the status page.
-# Conventions shared with the recorder and the NAS sync script:
-#   /mnt/sdcard/rec/YYYY-MM-DD/HHMMSS.mkv  recorded segments
-#   /mnt/sdcard/rec/.sent                  one line per uploaded file (path relative to rec/)
-#   /tmp/rec.current                       file being recorded right now (not queued yet)
-#   /tmp/nas.current                       "<file> <bytes done> <bytes total>" while uploading
-REC=/mnt/sdcard/rec
-MAX=100
+# Upload queue for the status page. File sizes come from ls -l (busybox wc -c reads
+# the whole file!), the result is cached for 20 s and only one instance runs at a time.
+REC=/mnt/sdcard/rec; MAX=100; C=/tmp/q.json
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
-[ -d "$REC" ] || { echo '{"pending":0,"pending_bytes":0,"files":[],"sent_today":0,"last_sent":""}'; exit 0; }
-cd "$REC" || exit 0
-cur=$(cat /tmp/rec.current 2>/dev/null)
-up=""; done=0; total=0
+now=$(date +%s)
+if [ -f $C ] && [ $((now - $(cat /tmp/q.ts 2>/dev/null || echo 0))) -lt 20 ]; then cat $C; exit 0; fi
+if ! mkdir /tmp/q.lock 2>/dev/null; then cat $C 2>/dev/null || echo '{"pending":0,"pending_bytes":0,"files":[]}'; exit 0; fi
+trap 'rmdir /tmp/q.lock 2>/dev/null' EXIT INT TERM
+if ! cd "$REC" 2>/dev/null; then echo '{"pending":0,"pending_bytes":0,"files":[]}' > $C; cat $C; exit 0; fi
+cur=$(cat /tmp/rec.current 2>/dev/null); up=""; done=0
 [ -f /tmp/nas.current ] && read up done total < /tmp/nas.current
-find . -name '*.mkv' -type f | sed 's#^\./##' | sort > /tmp/q.all
-touch .sent 2>/dev/null
-grep -v -x -F -f .sent /tmp/q.all 2>/dev/null | grep -v -x -F "${cur:-//none//}" > /tmp/q.pend
-n=$(wc -l < /tmp/q.pend)
-bytes=$( [ "$n" -gt 0 ] && xargs stat -c %s < /tmp/q.pend | awk '{s+=$1} END{printf "%d", s}' || echo 0)
-today=$(date +%F)
-sent_today=$(grep -c "^$today/" .sent 2>/dev/null)
-last=$(tail -n 1 .sent 2>/dev/null)
-printf '{"pending":%d,"pending_bytes":%s,"sent_today":%d,"last_sent":"%s","recording":"%s","files":[' \
+touch .sent
+ls -l */*.mkv 2>/dev/null | awk '{print $NF" "$5}' > /tmp/q.all
+if [ -s .sent ]; then awk 'NR==FNR{s[$0]=1;next} !($1 in s)' .sent /tmp/q.all; else cat /tmp/q.all; fi \
+  | grep -v "^${cur:-//none//} " > /tmp/q.pend
+n=$(wc -l < /tmp/q.pend); bytes=$(awk '{s+=$2} END{printf "%.0f", s}' /tmp/q.pend)
+today=$(date +%F); sent_today=$(grep -c "^$today/" .sent); last=$(tail -n 1 .sent)
+{
+  printf '{"pending":%d,"pending_bytes":%s,"sent_today":%d,"last_sent":"%s","recording":"%s","files":[' \
     "$n" "${bytes:-0}" "${sent_today:-0}" "$last" "$cur"
-head -n $MAX /tmp/q.pend | while read f; do
-    s=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  sep=""
+  head -n $MAX /tmp/q.pend | while read f s; do
     if [ "$f" = "$up" ]; then st=uploading; d=$done; else st=waiting; d=0; fi
-    printf '%s{"name":"%s","size":%s,"state":"%s","done":%s}' "$sep" "$f" "$s" "$st" "${d:-0}"
+    printf '%s{"name":"%s","size":%s,"state":"%s","done":%s}' "$sep" "$f" "${s:-0}" "$st" "${d:-0}"
     sep=,
-done
-echo ']}'
-rm -f /tmp/q.all /tmp/q.pend
+  done
+  echo ']}'
+} > $C.t && mv $C.t $C
+echo $now > /tmp/q.ts
+cat $C

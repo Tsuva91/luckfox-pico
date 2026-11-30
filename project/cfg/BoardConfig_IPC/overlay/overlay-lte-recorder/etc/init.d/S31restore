@@ -1,18 +1,35 @@
 #!/bin/sh
 # Settings survive a full reflash (update.img wipes /userdata):
 #  - /userdata has settings  -> keep a copy on the microSD (/mnt/sdcard/userdata.bak)
-#  - /userdata is empty      -> restore them from that copy
-# Runs before LTE (S45), VPN (S50) and the recorder (S90) read their configs.
+#  - /userdata is empty      -> restore them from that copy (also: provisioning
+#                               archive from the panel = a userdata.bak folder)
+# SSH host keys are kept in /userdata/hostkeys so they survive a reflash too.
+# Runs before LTE (S45), VPN (S50), sshd and the recorder (S90) read their configs.
 BAK=/mnt/sdcard/userdata.bak
+HK=/userdata/hostkeys
 log() { logger -t restore "$*"; echo "$*"; }
+keydirs() { for d in /etc/dropbear /etc/ssh; do [ -d "$d" ] && [ ! -L "$d" ] && echo "$d"; done; }
 case "$1" in
     start)
         i=0; while [ $i -lt 20 ] && [ "$(cat /tmp/sd.status 2>/dev/null)" != ok ]; do sleep 1; i=$((i + 1)); done
-        [ "$(cat /tmp/sd.status 2>/dev/null)" = ok ] || { log "settings: no microSD, skipped"; exit 0; }
-        if [ ! -f /userdata/recorder.conf ] && [ -f $BAK/recorder.conf ]; then
-            cp -a $BAK/. /userdata/ && sync && log "settings restored from microSD"
-        elif [ -f /userdata/recorder.conf ]; then
-            mkdir -p $BAK && cp -a /userdata/. $BAK/ && sync && log "settings copied to microSD"
-        fi ;;
+        if [ "$(cat /tmp/sd.status 2>/dev/null)" = ok ]; then
+            if [ ! -f /userdata/recorder.conf ] && [ -f $BAK/recorder.conf ]; then
+                cp -r $BAK/. /userdata/ && sync && log "settings restored from microSD"
+            elif [ -f /userdata/recorder.conf ]; then
+                mkdir -p $BAK && cp -r /userdata/. $BAK/ 2>/dev/null; sync && log "settings copied to microSD"
+            fi
+        else
+            log "settings: no microSD, skipped"
+        fi
+        # secrets must not be world-readable (rsync refuses such a password file)
+        chmod 600 /userdata/nas.pass /userdata/wg0.conf /userdata/wg.key 2>/dev/null
+        # SSH host keys: restore saved ones, or save the current ones
+        for d in $(keydirs); do
+            if ls $HK/*key* >/dev/null 2>&1; then
+                cp $HK/* "$d/" 2>/dev/null && chmod 600 "$d"/*key 2>/dev/null
+            elif ls "$d"/*host*key* >/dev/null 2>&1; then
+                mkdir -p $HK && cp "$d"/*host*key* $HK/ && chmod 600 $HK/* && log "ssh host keys saved"
+            fi
+        done ;;
 esac
 exit 0

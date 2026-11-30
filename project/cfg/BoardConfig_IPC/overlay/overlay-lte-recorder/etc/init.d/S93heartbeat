@@ -1,0 +1,9 @@
+#!/bin/sh
+PIDF=/var/run/heartbeat.pid
+case "$1" in
+    start) [ -f $PIDF ] && kill -0 "$(cat $PIDF)" 2>/dev/null && exit 0
+           printf "Starting panel heartbeat: "; setsid /usr/bin/heartbeat.sh </dev/null >/dev/null 2>&1 & echo $! > $PIDF; echo OK ;;
+    stop)  [ -f $PIDF ] && kill "$(cat $PIDF)" 2>/dev/null; rm -f $PIDF ;;
+    restart) "$0" stop; sleep 1; "$0" start ;;
+esac
+exit 0
