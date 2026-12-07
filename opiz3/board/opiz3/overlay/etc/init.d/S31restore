@@ -1,0 +1,47 @@
+#!/bin/sh
+# Settings (/userdata) survive writing a new image:
+#  - provisioning: userdata.bak/ folder from the panel copied to the BOOT drive
+#    (FAT, visible in Windows) -> imported on first start, then deleted from BOOT
+#  - otherwise restored from the copy on the recordings partition
+#    (/mnt/sdcard/userdata.bak), which is refreshed on every boot.
+# Runs before LTE (S45), VPN (S50), sshd and the recorder (S90) read their configs.
+. /usr/lib/disk.sh
+BAK=/mnt/sdcard/userdata.bak
+BOOTBAK=/boot/userdata.bak
+log() { logger -t restore "$*"; echo "$*"; }
+
+from_boot() {
+    mount -t vfat -o ro "$BOOTDEV" /boot 2>/dev/null || return 1
+    if [ -f $BOOTBAK/recorder.conf ]; then
+        cp -r $BOOTBAK/. /userdata/ && sync && log "settings imported from BOOT drive"
+        # do not leave passwords on the FAT partition
+        mount -o remount,rw /boot && rm -rf $BOOTBAK && sync
+        umount /boot; return 0
+    fi
+    umount /boot; return 1
+}
+
+case "$1" in
+    start)
+        # first boot formats the recordings partition: give it time
+        i=0; while [ $i -lt 90 ] && [ "$(cat /tmp/sd.status 2>/dev/null)" != ok ]; do sleep 1; i=$((i + 1)); done
+        if [ ! -f /userdata/recorder.conf ]; then
+            from_boot || {
+                if [ -f $BAK/recorder.conf ]; then
+                    cp -r $BAK/. /userdata/ && sync && log "settings restored from recordings partition"
+                else
+                    log "no settings found (copy userdata.bak/ from the panel to the BOOT drive)"
+                fi
+            }
+        else
+            # a fresh provisioning archive on BOOT replaces the current settings
+            from_boot
+        fi
+        if [ -f /userdata/recorder.conf ] && [ "$(cat /tmp/sd.status 2>/dev/null)" = ok ]; then
+            mkdir -p $BAK && cp -r /userdata/. $BAK/ 2>/dev/null && sync
+        fi
+        mkdir -p /userdata/dropbear
+        chmod 600 /userdata/nas.pass /userdata/wg0.conf /userdata/wg.key 2>/dev/null
+        chmod 700 /userdata/dropbear $BAK 2>/dev/null ;;
+esac
+exit 0

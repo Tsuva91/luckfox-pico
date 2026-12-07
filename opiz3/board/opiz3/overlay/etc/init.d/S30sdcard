@@ -1,0 +1,87 @@
+#!/bin/sh
+# Recordings partition (p4 of the boot card, ext4, mounted at /mnt/sdcard).
+# First boot: p4 is created from 1 GiB to the end of the card and formatted.
+# After writing a new image p4 is added back and the old recordings stay.
+# Status for other scripts / web page: /tmp/sd.status
+#   absent | ok | readonly | unknown (cannot mount) | formatting
+. /usr/lib/disk.sh
+MNT=/mnt/sdcard
+ST=/tmp/sd.status
+LOCK=/tmp/sd_format.lock
+PIDF=/var/run/sdcard.pid
+
+log() { logger -t sdcard "$*"; }
+setst() { [ "$(cat $ST 2>/dev/null)" = "$1" ] || { echo "$1" > "$ST"; log "state: $1"; }; }
+is_mounted() { grep -q " $MNT " /proc/mounts; }
+
+ensure_part() {
+    [ -b "$RECDEV" ] && return 0
+    if ! sfdisk -d "$DISK" 2>/dev/null | grep -q "^$RECDEV "; then
+        log "creating $RECDEV from sector $REC_START"
+        echo "$REC_START,,L" | sfdisk --append --no-reread -q "$DISK" >/dev/null 2>&1 \
+            || { log "sfdisk failed"; return 1; }
+    fi
+    partx -a -n 4 "$DISK" 2>/dev/null || partx -u "$DISK" 2>/dev/null
+    i=0; while [ ! -b "$RECDEV" ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    [ -b "$RECDEV" ]
+}
+
+ensure_fs() {
+    [ "$(blkid -o value -s TYPE "$RECDEV" 2>/dev/null)" = ext4 ] && return 0
+    setst formatting
+    log "formatting $RECDEV (ext4)"
+    mkfs.ext4 -q -F -L REC -m 0 -T largefile "$RECDEV"
+}
+
+try_mount() {
+    mkdir -p "$MNT"
+    # journal replay + quick check after a power cut
+    e2fsck -p "$RECDEV" >/dev/null 2>&1
+    [ $? -ge 4 ] && { log "fsck found errors, repairing"; e2fsck -y "$RECDEV" >/dev/null 2>&1; }
+    if mount -t ext4 -o noatime,errors=remount-ro "$RECDEV" "$MNT"; then
+        log "mounted $RECDEV ($(df -h "$MNT" | awk 'NR==2{print $2}'))"
+        check_rw
+    else
+        setst unknown
+    fi
+}
+
+check_rw() {
+    mkdir -p "$MNT/rec" 2>/dev/null
+    if touch "$MNT/rec/.rw" 2>/dev/null; then rm -f "$MNT/rec/.rw"; setst ok
+    else setst readonly; fi
+}
+
+loop() {
+    # keep at most ~3 s of unwritten video in RAM
+    echo 300 > /proc/sys/vm/dirty_expire_centisecs
+    echo 100 > /proc/sys/vm/dirty_writeback_centisecs
+    last=""
+    while true; do
+        if [ -f "$LOCK" ]; then
+            setst formatting; last=""
+        elif ! is_mounted; then
+            now=$(date +%s)
+            if [ -z "$last" ] || [ $((now - last)) -ge 30 ]; then
+                last=$now
+                if ensure_part && ensure_fs; then try_mount; else setst absent; fi
+            fi
+        else
+            case "$(cat $ST 2>/dev/null)" in ok|readonly) ;; *) check_rw ;; esac
+        fi
+        sleep 2
+    done
+}
+
+case "$1" in
+    start)
+        printf "Starting recordings partition: "
+        loop </dev/null >/dev/null 2>&1 &
+        echo $! > "$PIDF"; echo "OK" ;;
+    stop)
+        [ -f "$PIDF" ] && kill "$(cat $PIDF)" 2>/dev/null
+        sync; is_mounted && umount "$MNT" ;;
+    restart) "$0" stop; sleep 1; "$0" start ;;
+    status) cat "$ST" 2>/dev/null; is_mounted && df -h "$MNT" | tail -1 ;;
+esac
+exit 0

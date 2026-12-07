@@ -1,0 +1,6 @@
+#!/bin/sh
+# Board code "rec-XXXXXX" (last 6 hex digits of the SoC serial), same scheme as on Luckfox.
+s=$(awk '/^Serial/{print $3}' /proc/cpuinfo)
+[ -z "$s" ] && [ -r /proc/device-tree/serial-number ] && s=$(tr -d '\000' < /proc/device-tree/serial-number)
+[ -z "$s" ] && [ -r /sys/class/net/eth0/address ] && s=$(tr -d ':\n' < /sys/class/net/eth0/address)
+echo "$s" | awk '{print "rec-" toupper(substr($0, length($0) - 5))}'

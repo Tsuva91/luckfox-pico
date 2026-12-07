@@ -1,0 +1,20 @@
+#!/bin/sh
+# Mount the settings partition (p3) read-write; root stays read-only.
+# Also sets the hostname to the board code (rec-XXXXXX).
+. /usr/lib/disk.sh
+case "$1" in
+    start)
+        printf "Mounting /userdata: "
+        if [ -b "$UDDEV" ]; then
+            e2fsck -p "$UDDEV" >/dev/null 2>&1
+            [ $? -ge 4 ] && e2fsck -y "$UDDEV" >/dev/null 2>&1
+            mount -t ext4 -o noatime "$UDDEV" /userdata && echo "OK" || echo "FAILED"
+        else
+            echo "no partition"
+        fi
+        mkdir -p /userdata/dropbear
+        hostname "$(boardcode)"
+        ;;
+    stop) sync; umount /userdata 2>/dev/null ;;
+esac
+exit 0
